@@ -17,6 +17,9 @@ interface AudioPlayer {
     val volume: State<Float>
 
     fun play(urlOrPath: String, autoPlay: Boolean = true, startPositionMs: Long = 0L)
+    fun playWithFallback(url: String, startPositionMs: Long, onError: (Long, Boolean) -> Unit) {
+        play(url, startPositionMs = startPositionMs)
+    }
     fun pause()
     fun resume()
     fun stop()

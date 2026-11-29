@@ -3,6 +3,7 @@ package top.met6.music.mobile.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +61,10 @@ fun SettingsScreen() {
         ) {
             MusicPlatform.entries.forEach { platform ->
                 PlatformAccountSettings(platform)
+                Spacer(Modifier.height(20.dp))
+            }
+            if (AppState.localLibrary != null) {
+                LocalLibrarySettingsSection()
                 Spacer(Modifier.height(20.dp))
             }
             // Lyric Offset Section
@@ -430,6 +436,29 @@ fun SettingsScreen() {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
+                    val audioCachingEnabled by AppState.storage.audioCachingEnabled.collectAsState()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().toggleable(
+                            value = audioCachingEnabled,
+                            role = Role.Switch,
+                            onValueChange = AppState::setAudioCachingEnabled
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("缓存音频文件", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("关闭后直接串流播放并停止音频预下载，已缓存的文件可手动清除。", color = Color.LightGray, fontSize = 12.sp)
+                        }
+                        Switch(
+                            checked = audioCachingEnabled,
+                            onCheckedChange = null,
+                            colors = SwitchDefaults.colors(checkedTrackColor = AppleMusicPink)
+                        )
+                    }
+
+                    Divider(color = Color.DarkGray, modifier = Modifier.padding(vertical = 12.dp))
+
                     CacheRow(
                         title = "歌单数据缓存",
                         sizeMb = AppState.playlistCacheSize.value

@@ -5,12 +5,19 @@ import io.ktor.client.call.*
 import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.http.isSuccess
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import top.met6.music.mobile.storage.getCurrentTimeMs
 import top.met6.music.mobile.models.*
 
 @Serializable
@@ -93,6 +100,29 @@ object ApiClient {
             parameter("level", level)
             parameter("timestamp", timestamp)
         }.body()
+    }
+
+    internal suspend fun getSongPlaybackMetadata(song: Song, level: String): SongPlaybackMetadata? {
+        val id = if (song.source == MusicPlatform.NETEASE) {
+            song.id.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(song.id)
+        } else {
+            JsonPrimitive(song.id)
+        }
+        val parameters = buildMap {
+            put("platform", JsonPrimitive(song.source.apiValue))
+            put("id", id)
+            put("level", JsonPrimitive(level))
+            put("audio_api", JsonPrimitive(2))
+            if (song.source == MusicPlatform.QQ) put("codecs", JsonPrimitive("mp3,aac,flac,ogg"))
+            put("timestamp", JsonPrimitive(getCurrentTimeMs()))
+        }
+        val response = httpClient.get("$BASE_URL/song/url/v1") {
+            parameters.forEach { (key, value) -> parameter(key, value.contentOrNull) }
+        }
+        if (!response.status.isSuccess()) return null
+        val body = Json.parseToJsonElement(response.bodyAsText()) as? JsonObject ?: return null
+        if (body["data"] !is JsonArray || body["code"] != JsonPrimitive(200)) return null
+        return SongPlaybackMetadata(JsonObject(parameters), body)
     }
 
     suspend fun getSongLyric(id: String, platform: MusicPlatform = MusicPlatform.QQ): LyricResponse {

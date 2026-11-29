@@ -6,10 +6,15 @@ import io.ktor.client.call.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -18,10 +23,23 @@ import top.met6.music.mobile.models.Playlist
 import top.met6.music.mobile.models.Song
 import top.met6.music.mobile.models.LyricResponse
 
-class CacheManager(private val storage: PlatformStorage) {
+class CacheManager(
+    private val storage: PlatformStorage,
+    audioCachingEnabled: Boolean = false,
+) {
     private val downloadScope = CoroutineScope(Dispatchers.Default)
     private val activeDownloadsMutex = Mutex()
     private val activeDownloads = mutableMapOf<String, Deferred<String?>>()
+    private val _audioCachingEnabled = MutableStateFlow(audioCachingEnabled)
+    val audioCachingEnabled = _audioCachingEnabled.asStateFlow()
+
+    suspend fun setAudioCachingEnabled(enabled: Boolean) = activeDownloadsMutex.withLock {
+        _audioCachingEnabled.value = enabled
+        if (!enabled) {
+            activeDownloads.values.forEach { it.cancel() }
+            activeDownloads.clear()
+        }
+    }
 
     private val remoteUrlCache = mutableMapOf<String, Pair<String, Long>>()
     private val remoteUrlMutex = Mutex()
@@ -48,13 +66,16 @@ class CacheManager(private val storage: PlatformStorage) {
         }
     }
 
-    suspend fun saveSongMetadata(song: Song, quality: String) {
+    suspend fun saveSongMetadata(song: Song, quality: String) = activeDownloadsMutex.withLock {
+        if (!_audioCachingEnabled.value) return@withLock
         try {
             val meta = CachedSongMetadata(song, quality, getCurrentTimeMs())
             val json = Json.encodeToString(meta)
             storage.saveCacheFile("songs_metadata", song.audioKey(quality), json.encodeToByteArray())
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            error.printStackTrace()
         }
     }
 
@@ -172,25 +193,21 @@ class CacheManager(private val storage: PlatformStorage) {
     }
 
     suspend fun getCachedSongUrl(songId: String): String? {
+        if (!_audioCachingEnabled.value) return null
         return storage.getCacheUrl("songs", "$songId.mp3")
     }
 
     /**
-     * Returns a source according to the playback mode.
-     *
-     * Standalone playback uses the remote URL immediately and only caches in the
-     * background. Listen Together waits for the shared download and returns a local
-     * file so every participant seeks against a fully indexed asset.
+     * Starts ordinary playback immediately while caching in the background.
+     * Synchronized playback can wait for the complete asset when caching is enabled.
      */
     suspend fun getSongAudioUrl(
         songId: String,
         remoteUrl: String,
         waitForCache: Boolean,
     ): String {
-        if (remoteUrl.isEmpty()) return ""
+        if (remoteUrl.isEmpty() || !_audioCachingEnabled.value) return remoteUrl
         if (!waitForCache) {
-            // Streaming must never wait for disk or an existing download. The remote
-            // URL remains the playback source even when a cached copy already exists.
             downloadScope.launch { cacheSong(songId, remoteUrl) }
             return remoteUrl
         }
@@ -200,28 +217,44 @@ class CacheManager(private val storage: PlatformStorage) {
     }
 
     private suspend fun cacheSong(songId: String, remoteUrl: String): String? {
-        storage.getCacheUrl("songs", "$songId.mp3")?.let { return it }
-
+        val filename = "$songId.mp3"
         val download = activeDownloadsMutex.withLock {
+            if (!_audioCachingEnabled.value) return remoteUrl
+            storage.getCacheUrl("songs", filename)?.let { return it }
+
             activeDownloads[songId] ?: downloadScope.async {
                 try {
                     val response: HttpResponse = httpClient.get(remoteUrl)
                     val bytes = response.body<ByteArray>()
-                    storage.saveCacheFile("songs", "$songId.mp3", bytes)
-                    storage.getCacheUrl("songs", "$songId.mp3")
+                    activeDownloadsMutex.withLock {
+                        currentCoroutineContext().ensureActive()
+                        storage.saveCacheFile("songs", filename, bytes)
+                        storage.getCacheUrl("songs", filename)
+                    }
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (error: Exception) {
                     error.printStackTrace()
                     null
                 }
-            }.also { activeDownloads[songId] = it }
+            }.also { job ->
+                activeDownloads[songId] = job
+                job.invokeOnCompletion {
+                    downloadScope.launch {
+                        activeDownloadsMutex.withLock {
+                            if (activeDownloads[songId] === job) activeDownloads.remove(songId)
+                        }
+                    }
+                }
+            }
         }
 
         return try {
             download.await()
-        } finally {
-            activeDownloadsMutex.withLock {
-                if (activeDownloads[songId] === download) activeDownloads.remove(songId)
-            }
+        } catch (error: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            // Disabling caching cancels the shared download. Playback can stream its URL.
+            remoteUrl
         }
     }
 

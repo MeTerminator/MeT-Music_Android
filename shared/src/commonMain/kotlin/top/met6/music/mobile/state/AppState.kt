@@ -3,11 +3,15 @@ package top.met6.music.mobile.state
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import top.met6.music.mobile.api.ApiClient
+import top.met6.music.mobile.api.LocalLibrarySettings
+import top.met6.music.mobile.api.LocalLibraryTrack
+import top.met6.music.mobile.getPlatform
 import top.met6.music.mobile.models.MusicPlatform
 import top.met6.music.mobile.models.Playlist
 import top.met6.music.mobile.models.Song
@@ -43,6 +47,8 @@ enum class PlaybackMode {
 }
 
 object AppState {
+    private const val AUDIO_CACHING_PREFERENCE = "audio_caching_enabled"
+
     val PRESET_COLORS = listOf(
         "绿色" to Color(0xFF4CAF50),
         "红色" to Color(0xFFE53935),
@@ -63,6 +69,10 @@ object AppState {
     private var standaloneStreamingUrl: String? = null
     private var accurateSeekGeneration = 0L
     private var playbackRequest = 0L
+    private var playbackJob: Job? = null
+    internal val localLibrary = getPlatform().localLibrary
+    internal val localLibrarySettings = mutableStateOf(LocalLibrarySettings())
+    internal val currentLocalLibraryTrack = mutableStateOf<LocalLibraryTrack?>(null)
 
     // --- Navigation ---
     val currentScreen = mutableStateOf<Screen>(Screen.Playlists)
@@ -212,7 +222,7 @@ object AppState {
 
         val song = currentSong.value
         val remoteUrl = standaloneStreamingUrl
-        val needsLocalAsset = player.accurateSeekRequiresLocalFile &&
+        val needsLocalAsset = storage.audioCachingEnabled.value && player.accurateSeekRequiresLocalFile &&
             song != null &&
             standaloneStreamingSongId == song.cacheKey &&
             !remoteUrl.isNullOrBlank()
@@ -240,7 +250,7 @@ object AppState {
                 ) return@launch
 
                 // Future seeks can now use AVPlayer directly against the complete file.
-                standaloneStreamingUrl = null
+                if (localUrl != remoteUrl) standaloneStreamingUrl = null
                 player.play(
                     urlOrPath = localUrl,
                     autoPlay = shouldResume,
@@ -260,6 +270,8 @@ object AppState {
 
     fun clearStandaloneStreamingSource() {
         playbackRequest++
+        playbackJob?.cancel()
+        currentLocalLibraryTrack.value = null
         accurateSeekGeneration++
         standaloneStreamingSongId = null
         standaloneStreamingUrl = null
@@ -272,7 +284,10 @@ object AppState {
 
         val storageImpl = getPlatformStorage(context)
         platformStorage = storageImpl
-        storage = CacheManager(storageImpl)
+        storage = CacheManager(
+            storageImpl,
+            audioCachingEnabled = storageImpl.getText(AUDIO_CACHING_PREFERENCE) == "true"
+        )
         
         mediaSessionController = MediaSessionController(context)
         mediaSessionController.setCallbacks(
@@ -294,6 +309,21 @@ object AppState {
         }
 
         // Read saved configs
+        if (localLibrary != null) {
+            val settings = platformStorage.getText("local_library_settings")
+            if (settings != null) {
+                try {
+                    val saved = Json.decodeFromString<LocalLibrarySettings>(settings)
+                    localLibrarySettings.value = saved.copy(
+                        timeoutMs = saved.timeoutMs.coerceIn(
+                            LocalLibrarySettings.MIN_TIMEOUT_MS, LocalLibrarySettings.MAX_TIMEOUT_MS
+                        )
+                    )
+                } catch (_: IllegalArgumentException) {
+                    // Invalid stored settings fall back to the defaults.
+                }
+            }
+        }
         neteaseQuality.value = platformStorage.getText("netease_sound_quality") ?: "exhigh"
         accountIds.value = MusicPlatform.entries.mapNotNull { platform ->
             platformStorage.getText(if (platform == MusicPlatform.QQ) "qq_id" else "netease_id")
@@ -493,6 +523,16 @@ object AppState {
         }
     }
 
+    internal fun saveLocalLibrarySettings(settings: LocalLibrarySettings) {
+        localLibrarySettings.value = settings
+        platformStorage.saveText("local_library_settings", Json.encodeToString(settings))
+    }
+
+    private fun activeLocalLibrarySettings(): LocalLibrarySettings? =
+        localLibrarySettings.value.takeIf {
+            it.enabled && localLibrary?.isValidEndpoint(it.endpoint) == true
+        }
+
     fun setSoundQualityLevel(quality: String, platform: MusicPlatform = MusicPlatform.QQ) {
         if (platform == MusicPlatform.NETEASE) neteaseQuality.value = quality else soundQuality.value = quality
         platformStorage.saveText(if (platform == MusicPlatform.QQ) "sound_quality" else "netease_sound_quality", quality)
@@ -559,6 +599,13 @@ object AppState {
             coverCacheSize.value = storage.getCacheSizeMb("covers")
             songCacheSize.value = storage.getCacheSizeMb("songs")
             lyricCacheSize.value = storage.getCacheSizeMb("lyrics")
+        }
+    }
+
+    internal fun setAudioCachingEnabled(enabled: Boolean) {
+        scope.launch {
+            storage.setAudioCachingEnabled(enabled)
+            platformStorage.saveText(AUDIO_CACHING_PREFERENCE, enabled.toString())
         }
     }
 
@@ -709,30 +756,31 @@ object AppState {
         clearStandaloneStreamingSource()
         val request = playbackRequest
         val quality = qualityFor(song)
+        val librarySettings = activeLocalLibrarySettings()
         player.stop()
         lyricLines.value = emptyList()
         currentLyricIndex.value = -1
- 
-        scope.launch {
+
+        playbackJob = scope.launch {
             try {
-                // Standalone playback always starts from the network immediately.
-                // Caching runs in the background and never delays AVPlayer preparation.
-                var remoteUrl = storage.getCachedRemoteUrl(song.cacheKey, quality)
-                if (remoteUrl == null) {
-                    val urlResponse = ApiClient.getSongUrl(song.id, quality, song.source)
-                    val rawUrl = urlResponse.data.firstOrNull()?.url
-                    if (request != playbackRequest) return@launch
-                    if (rawUrl.isNullOrEmpty()) {
-                        nextSong() // skip on error
-                        return@launch
+                val metadata = if (librarySettings != null) {
+                    try {
+                        ApiClient.getSongPlaybackMetadata(song, quality)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        null
                     }
-                    remoteUrl = rawUrl
-                    storage.saveRemoteUrlToCache(song.cacheKey, quality, rawUrl)
+                } else {
+                    null
                 }
-                val audioUrl = storage.getSongAudioUrl(song.audioKey(quality), remoteUrl, waitForCache = false)
+                metadata?.cloudUrl?.let { storage.saveRemoteUrlToCache(song.cacheKey, quality, it) }
+                val local = if (metadata != null && librarySettings != null) {
+                    localLibrary?.lookup(librarySettings, metadata)
+                } else {
+                    null
+                }
                 if (request != playbackRequest) return@launch
-                standaloneStreamingSongId = song.cacheKey
-                standaloneStreamingUrl = remoteUrl
 
                 mediaSessionController.updateMetadata(
                     title = song.name,
@@ -741,43 +789,80 @@ object AppState {
                     durationMs = song.durationMs
                 )
 
-                // Hand the remote asset to the platform player before lyrics, cache
-                // metrics, or preloading perform any additional network/disk work.
-                val startupPos = savedPlaybackPositionMs.value
-                player.play(audioUrl, startPositionMs = startupPos)
-                if (startupPos > 0L) savedPlaybackPositionMs.value = 0L
-
-                // Show ordinary lyrics first. TTML is a second-stage upgrade; when it
-                // finishes, replace the state so an already-open lyric page refreshes.
-                val ordinaryLines = loadOrdinaryLyrics(song)
-                if (request == playbackRequest && currentSong.value?.cacheKey == song.cacheKey) {
-                    lyricLines.value = ordinaryLines
+                if (local != null) {
+                    currentLocalLibraryTrack.value = local
+                    val startupPosition = savedPlaybackPositionMs.value
+                    player.playWithFallback(local.url, startupPosition) { position, shouldPlay ->
+                        if (request == playbackRequest && currentLocalLibraryTrack.value == local) {
+                            currentLocalLibraryTrack.value = null
+                            scope.launch {
+                                playCloudSource(song, quality, request, position, shouldPlay)
+                            }
+                        }
+                    }
+                    if (startupPosition > 0L) savedPlaybackPositionMs.value = 0L
+                } else if (!playCloudSource(song, quality, request)) {
+                    return@launch
                 }
-                val ttmlResponse = try { ApiClient.getTtmlLyric(song.lyricMid, song.source) } catch (error: Exception) {
-                    error.printStackTrace()
-                    null
-                }
-                if (request == playbackRequest && currentSong.value?.cacheKey == song.cacheKey) {
-                    lyricLines.value = applyTtmlLyrics(song, ordinaryLines, ttmlResponse)
-                    updateLyricIndex(player.currentPositionMs.value)
-                }
-                updateCacheSizes()
-
-                // Save song metadata for cache management
-                storage.saveSongMetadata(song, quality)
-
-                // Preload the next song
-                val next = getNextSong()
-                if (next != null) {
-                    preloadSong(next)
-                }
- 
-                savePlaybackState()
-            } catch (e: Exception) {
-                e.printStackTrace()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                error.printStackTrace()
                 if (request == playbackRequest) nextSong()
+                return@launch
             }
+
+            try {
+                val ordinaryLines = loadOrdinaryLyrics(song)
+                if (request != playbackRequest) return@launch
+                lyricLines.value = ordinaryLines
+                val ttmlResponse = ApiClient.getTtmlLyric(song.lyricMid, song.source)
+                if (request != playbackRequest) return@launch
+                lyricLines.value = applyTtmlLyrics(song, ordinaryLines, ttmlResponse)
+                updateLyricIndex(player.currentPositionMs.value)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                error.printStackTrace()
+            }
+            if (request != playbackRequest) return@launch
+
+            updateCacheSizes()
+            storage.saveSongMetadata(song, quality)
+            getNextSong()?.let(::preloadSong)
+            savePlaybackState()
         }
+    }
+
+    private suspend fun playCloudSource(
+        song: Song,
+        quality: String,
+        request: Long,
+        fallbackPosition: Long? = null,
+        autoPlay: Boolean = true,
+    ): Boolean {
+        try {
+            val remoteUrl = storage.getCachedRemoteUrl(song.cacheKey, quality)
+                ?: ApiClient.getSongUrl(song.id, quality, song.source).data.firstOrNull()?.url
+                    ?.takeIf(String::isNotBlank)
+                    ?.also { storage.saveRemoteUrlToCache(song.cacheKey, quality, it) }
+            if (request != playbackRequest) return false
+            if (remoteUrl != null) {
+                val audioUrl = storage.getSongAudioUrl(song.audioKey(quality), remoteUrl, waitForCache = false)
+                if (request != playbackRequest) return false
+                standaloneStreamingSongId = song.cacheKey
+                standaloneStreamingUrl = remoteUrl
+                player.play(audioUrl, autoPlay, fallbackPosition ?: savedPlaybackPositionMs.value)
+                savedPlaybackPositionMs.value = 0L
+                return true
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            error.printStackTrace()
+        }
+        if (request == playbackRequest) nextSong()
+        return false
     }
 
     fun getNextSong(): Song? {
@@ -823,8 +908,9 @@ object AppState {
                 storage.saveSongMetadata(song, quality)
 
                 // 3. Preload Audio Link & File
-                val cachedLocalUrl = storage.getCachedSongUrl(song.audioKey(quality))
-                if (cachedLocalUrl == null) {
+                if (storage.audioCachingEnabled.value && activeLocalLibrarySettings() == null &&
+                    storage.getCachedSongUrl(song.audioKey(quality)) == null
+                ) {
                     var remoteUrl = storage.getCachedRemoteUrl(song.cacheKey, quality)
                     if (remoteUrl == null) {
                         val urlResponse = ApiClient.getSongUrl(song.id, quality, song.source)

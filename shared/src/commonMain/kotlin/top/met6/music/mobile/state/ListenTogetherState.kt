@@ -480,8 +480,6 @@ object ListenTogetherState {
                         remoteUrl = rawUrl
                         AppState.storage.saveRemoteUrlToCache(song.cacheKey, quality, rawUrl)
                     }
-                    // Room playback must use a complete local asset. This gives every
-                    // participant stable duration and sample-accurate random access.
                     audioUrl = AppState.storage.getSongAudioUrl(song.audioKey(quality), remoteUrl, waitForCache = true)
                 }
                 
@@ -500,7 +498,7 @@ object ListenTogetherState {
                 if (latestRoom == null || latestSong?.cacheKey != song.cacheKey) return@launch
 
                 // Download time must not make a participant start several seconds behind.
-                // Recalculate the room cursor immediately before opening the local file.
+                // Recalculate the room cursor immediately before opening the audio source.
                 val serverNow = getCurrentTimeMs() + serverTimeOffset
                 val elapsed = if (latestRoom.isPlaying) {
                     (serverNow - lastRoomStateServerTime).coerceAtLeast(0L) / 1000.0

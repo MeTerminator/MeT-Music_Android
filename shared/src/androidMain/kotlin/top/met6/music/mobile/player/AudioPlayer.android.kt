@@ -63,8 +63,21 @@ class AndroidAudioPlayer(private val context: PlatformContext) : AudioPlayer {
         progressJob = null
     }
 
-    @OptIn(UnstableApi::class)
     override fun play(urlOrPath: String, autoPlay: Boolean, startPositionMs: Long) {
+        playMedia(urlOrPath, autoPlay, startPositionMs)
+    }
+
+    override fun playWithFallback(url: String, startPositionMs: Long, onError: (Long, Boolean) -> Unit) {
+        playMedia(url, true, startPositionMs, onError)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun playMedia(
+        urlOrPath: String,
+        autoPlay: Boolean,
+        startPositionMs: Long,
+        onError: ((Long, Boolean) -> Unit)? = null,
+    ) {
         stop()
         _isReady.value = false
         _isPlaying.value = false
@@ -112,6 +125,9 @@ class AndroidAudioPlayer(private val context: PlatformContext) : AudioPlayer {
                 _isReady.value = false
                 _isPlaying.value = false
                 stopProgressUpdates()
+                if (exoPlayer === player) {
+                    onError?.invoke(player.currentPosition.coerceAtLeast(0L), player.playWhenReady)
+                }
             }
         })
         

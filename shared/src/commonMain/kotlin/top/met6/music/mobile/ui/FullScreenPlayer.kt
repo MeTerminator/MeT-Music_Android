@@ -473,6 +473,7 @@ fun PortraitPager(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        LocalLibraryPlaybackLabel()
                     }
                 }
 
@@ -590,7 +591,21 @@ fun SongDetailsSection(song: Song) {
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
         )
+        LocalLibraryPlaybackLabel()
     }
+}
+
+@Composable
+private fun LocalLibraryPlaybackLabel() {
+    val track = AppState.currentLocalLibraryTrack.value ?: return
+    val label = track.qualityLabel?.let { "本地曲库 · $it" } ?: "本地曲库"
+    Text(
+        text = label,
+        color = Color.LightGray,
+        fontSize = 12.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
 }
 
 @Composable
