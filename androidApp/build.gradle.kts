@@ -28,8 +28,8 @@ android {
         applicationId = "top.met6.music.mobile"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 7
+        versionName = "1.0-dev7"
     }
     packaging {
         resources {

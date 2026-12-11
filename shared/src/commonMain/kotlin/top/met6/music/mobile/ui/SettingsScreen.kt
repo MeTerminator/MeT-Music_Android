@@ -548,7 +548,7 @@ private fun PlatformAccountSettings(platform: MusicPlatform) {
     var error by remember(platform) { mutableStateOf("") }
     val uid = AppState.accountIds.value[platform].orEmpty()
     val qqLevels = listOf("web" to "标准", "hq" to "高品质", "sq" to "无损", "rs" to "Hi-Res",
-        "dts" to "DTS", "q360v1" to "臻品全景声 V1", "q360v2" to "臻品全景声 V2", "qai" to "臻品母带")
+        "dts" to "DTS", "q360v1" to "臻品全景声", "q360v2" to "臻品全景声 5.1", "qai" to "臻品母带")
     val neteaseLevels = listOf("standard" to "标准", "higher" to "较高", "exhigh" to "极高", "lossless" to "无损",
         "hires" to "Hi-Res", "jyeffect" to "高清臻音", "dolby" to "杜比全景声", "vivid" to "臻音全景声",
         "jymaster" to "超清母带", "sky" to "沉浸环绕声")

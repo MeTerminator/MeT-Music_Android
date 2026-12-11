@@ -172,20 +172,23 @@ fun CacheManagerScreen() {
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        val qualityLabel = when (quality) {
+                                        val qualityKey = quality.lowercase()
+                                        val qualityLabel = when (qualityKey) {
                                             "web" -> "普通 WEB"
                                             "hq" -> "极高 HQ"
                                             "sq" -> "无损 SQ"
                                             "rs" -> "Hi-Res"
                                             "dts" -> "杜比 5.1"
-                                            "q360v1" -> "全景声 V1"
-                                            "q360v2" -> "全景声 V2"
+                                            "q360v1" -> "臻品全景声"
+                                            "q360v2" -> "全景声 5.1"
+                                            "q360v3" -> "全景声 7.1.4"
+                                            "q360v4" -> "臻品全景声 4.0"
                                             "qai" -> "臻品母带"
                                             else -> "未知"
                                         }
-                                        val badgeColor = when (quality) {
+                                        val badgeColor = when (qualityKey) {
                                             "qai" -> Color(0xFFE040FB) // purple/pink magenta
-                                            "q360v2", "q360v1" -> Color(0xFF00E5FF) // cyan
+                                            "q360v1", "q360v2", "q360v3", "q360v4" -> Color(0xFF00E5FF) // cyan
                                             "dts" -> Color(0xFFFF9100) // orange
                                             "rs" -> Color(0xFFFFD700) // gold
                                             "sq" -> AppleMusicPink
